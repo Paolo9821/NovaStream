@@ -3,6 +3,8 @@ import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { QRCodeSVG } from "qrcode.react";
 import {
+  Apple,
+  CircleHelp,
   Coins,
   Copy,
   Gift,
@@ -17,6 +19,7 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  Smartphone,
   StickyNote,
   Users,
   XCircle,
@@ -393,9 +396,62 @@ function YearsPicker({ value, onChange, credits }: { value: number; onChange: (v
   );
 }
 
+type DeviceLookup = {
+  ok: boolean;
+  found: boolean;
+  deviceId: string;
+  mac: string;
+  platform: "ios" | "android" | "";
+  model: string;
+};
+
+/** Waits until typing pauses, so the lookup does not run on every key. */
+function useSettled(value: string, delay = 350): string {
+  const [settled, setSettled] = useState<string>(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(value), delay);
+    return () => window.clearTimeout(timer);
+  }, [value, delay]);
+  return settled;
+}
+
+/** Says which app the typed ID or MAC belongs to: iOS, Android, or not seen yet. */
+function DeviceHint({ lookup, loading }: { lookup: DeviceLookup | undefined; loading: boolean }) {
+  if (loading) {
+    return (
+      <p className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Riconosco il dispositivo…
+      </p>
+    );
+  }
+  if (!lookup) return null;
+  if (!lookup.found) {
+    return (
+      <p className="flex items-start gap-2 text-xs text-warning">
+        <CircleHelp className="mt-px h-3.5 w-3.5 shrink-0" />
+        Dispositivo mai visto: controlla il codice e che il cliente abbia aperto l'app almeno una volta. Puoi attivarlo
+        comunque.
+      </p>
+    );
+  }
+  const ios = lookup.platform === "ios";
+  const Icon = ios ? Apple : Smartphone;
+  const name = ios ? "iPhone / iPad (iOS)" : lookup.platform === "android" ? "Android" : "Dispositivo riconosciuto";
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-xs">
+      <Icon className="h-4 w-4 text-accent" />
+      <span className="font-semibold text-foreground">{name}</span>
+      {lookup.model && <span className="text-muted-foreground">· {lookup.model}</span>}
+      <span className="mono w-full text-[11px] text-muted-foreground">
+        ID {lookup.deviceId}
+        {lookup.mac ? ` · MAC ${formatMac(lookup.mac)}` : ""}
+      </span>
+    </div>
+  );
+}
+
 function ActivateCard({ token, credits }: { token: string; credits: number }) {
   const [deviceId, setDeviceId] = useState<string>("");
-  const [mac, setMac] = useState<string>("");
   const [years, setYears] = useState<number>(1);
   const [email, setEmail] = useState<string>("");
   const [note, setNote] = useState<string>("");
@@ -406,11 +462,22 @@ function ActivateCard({ token, credits }: { token: string; credits: number }) {
   );
 
   const idValid = isValidDeviceId(deviceId);
+  const settled = normalizeDeviceId(useSettled(deviceId));
+  const lookupFor = isValidDeviceId(settled) ? settled : "";
+  const lookup = useQuery({
+    queryKey: ["reseller-lookup", lookupFor],
+    queryFn: () => post<DeviceLookup>("/api/reseller/lookup", { identifier: lookupFor }, token),
+    enabled: lookupFor !== "",
+    retry: false,
+    staleTime: 60_000,
+  });
+  const typing = idValid && normalizeDeviceId(deviceId) !== lookupFor;
+  const known = lookup.data?.found && lookupFor === normalizeDeviceId(deviceId) ? lookup.data : undefined;
   const emailOk = EMAIL_RE.test(email.trim());
   const problem = !deviceId
     ? ""
     : !idValid
-      ? "ID dispositivo non valido."
+      ? "ID o MAC non valido."
       : email && !emailOk
         ? "Email non valida."
         : years > credits
@@ -420,19 +487,22 @@ function ActivateCard({ token, credits }: { token: string; credits: number }) {
   return (
     <Card icon={Zap} title="Attiva un dispositivo">
       <div className="space-y-3">
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-2">
           <Input
             value={deviceId}
             onChange={(event) => setDeviceId(event.target.value)}
-            placeholder="ID dispositivo (dall'app)"
+            placeholder="ID o MAC del dispositivo (dall'app)"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
             className="mono h-11 border-border/80 bg-secondary/60"
           />
-          <Input
-            value={mac}
-            onChange={(event) => setMac(event.target.value)}
-            placeholder="MAC (facoltativo)"
-            className="mono h-11 border-border/80 bg-secondary/60"
-          />
+          {idValid && (
+            <DeviceHint
+              lookup={lookupFor === normalizeDeviceId(deviceId) ? lookup.data : undefined}
+              loading={typing || lookup.isFetching}
+            />
+          )}
         </div>
         <Input
           type="email"
@@ -457,12 +527,17 @@ function ActivateCard({ token, credits }: { token: string; credits: number }) {
             activate.mutate(
               {
                 path: "/api/reseller/activate",
-                body: { deviceId: normalizeDeviceId(deviceId), mac: normalizeDeviceId(mac), years, email: email.trim(), note },
+                body: {
+                  deviceId: known?.deviceId || normalizeDeviceId(deviceId),
+                  mac: known?.mac ? normalizeDeviceId(known.mac) : "",
+                  years,
+                  email: email.trim(),
+                  note,
+                },
               },
               {
                 onSuccess: () => {
                   setDeviceId("");
-                  setMac("");
                   setEmail("");
                   setNote("");
                 },

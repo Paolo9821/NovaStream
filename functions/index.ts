@@ -815,7 +815,8 @@ export default {
         const actor: Actor = { type: "reseller", id: account.id, name: account.username };
         const name = path.slice("/api/reseller/".length);
         const response = await resellerRoute(env, account, name, body);
-        if (name !== "me") {
+        // Reads leave no trace in the log: the lookup runs while the reseller types.
+        if (name !== "me" && name !== "lookup") {
           const outcome = await outcomeOf(response);
           const action =
             name === "license-status" ? (body.status === "revoked" ? "license-revoke" : "license-restore") : name;
@@ -867,6 +868,13 @@ async function resellerRoute(
   const resellerId = account.id;
 
   if (name === "me") return json(await registryJson(env, "/reseller-data", { resellerId }));
+
+  // Which device (and which app, iOS or Android) an ID or MAC belongs to, before activating it.
+  if (name === "lookup") {
+    const identifier = normalizeDeviceId(String(body.identifier ?? ""));
+    if (!isValidDeviceId(identifier)) return fail("invalid device id");
+    return json(await registryJson(env, "/device-lookup", { identifier }));
+  }
 
   if (name === "activate") {
     const deviceId = normalizeDeviceId(String(body.deviceId ?? ""));

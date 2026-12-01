@@ -967,6 +967,8 @@ export class Registry extends DurableObject {
         return Response.json(this.resellerData(String(body.resellerId ?? "")));
       case "/reseller-activate":
         return Response.json(this.resellerActivate(body));
+      case "/device-lookup":
+        return Response.json(this.deviceLookup(String(body.identifier ?? "")));
       case "/reseller-code-create":
         return Response.json(this.resellerCodeCreate(body));
       case "/reseller-note":
@@ -3029,6 +3031,45 @@ export class Registry extends DurableObject {
     );
   }
 
+  /**
+   * Recognises a device from either name it shows in the app (ID or MAC) and
+   * says which app it runs, so a reseller can type just one of them.
+   */
+  private deviceLookup(identifier: string): {
+    ok: boolean;
+    found: boolean;
+    deviceId: string;
+    mac: string;
+    platform: "ios" | "android" | "";
+    model: string;
+  } {
+    const none = { ok: true, found: false, deviceId: "", mac: "", platform: "" as const, model: "" };
+    if (!identifier) return none;
+    const device = this.deviceByIdentifier(identifier);
+    const info =
+      this.ctx.storage.sql
+        .exec<DeviceInfoRow>(
+          "SELECT * FROM device_info WHERE device_id = ? OR mac = ? ORDER BY updated_at DESC LIMIT 1",
+          device?.device_id ?? identifier,
+          identifier,
+        )
+        .toArray()[0] ?? null;
+    const license = this.resolve([identifier]);
+    const deviceId = device?.device_id ?? info?.device_id ?? license?.device_id ?? "";
+    if (!deviceId) return none;
+    const mac = device?.mac || info?.mac || "";
+    const os = (info?.os ?? "").toLowerCase();
+    const agent = (info?.user_agent ?? "").toLowerCase();
+    const platform: "ios" | "android" | "" =
+      os.startsWith("ios") || os.startsWith("ipados") || agent.includes("cfnetwork") || agent.includes("darwin")
+        ? "ios"
+        : os.startsWith("android") || agent.includes("okhttp") || agent.includes("ktor") || agent.includes("dalvik")
+          ? "android"
+          : "";
+    const model = [info?.manufacturer, info?.model].filter(Boolean).join(" ");
+    return { ok: true, found: true, deviceId, mac, platform, model };
+  }
+
   /** A reseller activates a device directly: one credit per year. */
   private resellerActivate(body: Record<string, unknown>): {
     ok: boolean;
@@ -3044,8 +3085,11 @@ export class Registry extends DurableObject {
     if (!(years >= 1 && years <= 5)) return { ok: false, error: "invalid years" };
     const cost = years;
     if (row.credits < cost) return { ok: false, error: "not enough credits" };
-    const identifiers = identifiersOf(body);
-    if (identifiers.length === 0) return { ok: false, error: "invalid device id" };
+    const typed = identifiersOf(body);
+    if (typed.length === 0) return { ok: false, error: "invalid device id" };
+    // One name is enough: the device's other name is added when the app has been seen.
+    const known = this.deviceLookup(typed[0]);
+    const identifiers = known.found ? unique([known.deviceId, known.mac, ...typed]) : typed;
     const existing = this.resolve(identifiers);
     const now = Date.now();
     if (existing) {
