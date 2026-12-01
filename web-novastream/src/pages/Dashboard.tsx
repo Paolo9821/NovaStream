@@ -50,7 +50,7 @@ import { CopyChip, SectionHeader, SubTabs } from "@/components/dashboard/ui";
 import { errorText, useLicenses, usePromos, useResellers, useTickets, useTransfers } from "@/hooks/useAdminData";
 import { ApiError, post } from "@/lib/api";
 import { codeState } from "@/lib/dashboard";
-import { cn } from "@/lib/utils";
+import { cn, readStored, writeStored } from "@/lib/utils";
 
 const TOKEN_KEY = "novastream_dashboard_token";
 const USER_KEY = "novastream_dashboard_user";
@@ -59,26 +59,26 @@ const USER_KEY = "novastream_dashboard_user";
 const cleanCode = (raw: string): string => raw.replace(/\D/g, "").slice(0, 6);
 
 export default function Dashboard() {
-  const [token, setToken] = useState<string>(() => localStorage.getItem(TOKEN_KEY) ?? "");
-  const [resellerToken, setResellerToken] = useState<string>(() => localStorage.getItem(RESELLER_TOKEN_KEY) ?? "");
+  const [token, setToken] = useState<string>(() => readStored(TOKEN_KEY));
+  const [resellerToken, setResellerToken] = useState<string>(() => readStored(RESELLER_TOKEN_KEY));
 
   const signOut = useCallback((): void => {
-    localStorage.removeItem(TOKEN_KEY);
+    writeStored(TOKEN_KEY, null);
     setToken("");
   }, []);
 
   const resellerSignOut = useCallback((): void => {
-    localStorage.removeItem(RESELLER_TOKEN_KEY);
+    writeStored(RESELLER_TOKEN_KEY, null);
     setResellerToken("");
   }, []);
 
   const saveToken = useCallback((value: string): void => {
-    localStorage.setItem(TOKEN_KEY, value);
+    writeStored(TOKEN_KEY, value);
     setToken(value);
   }, []);
 
   const saveResellerToken = useCallback((value: string): void => {
-    localStorage.setItem(RESELLER_TOKEN_KEY, value);
+    writeStored(RESELLER_TOKEN_KEY, value);
     setResellerToken(value);
   }, []);
 
@@ -518,7 +518,7 @@ function LoginScreen({
   onAuthenticated: (token: string) => void;
   onReseller: (token: string) => void;
 }) {
-  const [username, setUsername] = useState<string>(() => localStorage.getItem(USER_KEY) ?? "");
+  const [username, setUsername] = useState<string>(() => readStored(USER_KEY));
   const [password, setPassword] = useState<string>("");
   const [code, setCode] = useState<string>("");
   const [needsCode, setNeedsCode] = useState<boolean>(false);
@@ -563,7 +563,7 @@ function LoginScreen({
         return;
       }
       if (!data.token) return;
-      localStorage.setItem(USER_KEY, username.trim());
+      writeStored(USER_KEY, username.trim());
       if (data.as === "reseller") onReseller(data.token);
       else onAuthenticated(data.token);
     },

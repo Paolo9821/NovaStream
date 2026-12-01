@@ -43,7 +43,7 @@ import {
   type PromoRedemption,
 } from "@/lib/api";
 import { codeValueLabel, copyText, giftLink, licenseState, sortByExpiry } from "@/lib/dashboard";
-import { cn } from "@/lib/utils";
+import { cn, readStored, writeStored } from "@/lib/utils";
 
 export const RESELLER_TOKEN_KEY = "novastream_reseller_token";
 const TOKEN_KEY = RESELLER_TOKEN_KEY;
@@ -61,14 +61,14 @@ type ResellerData = {
 };
 
 export default function Reseller() {
-  const [token, setToken] = useState<string>(() => localStorage.getItem(TOKEN_KEY) ?? "");
+  const [token, setToken] = useState<string>(() => readStored(TOKEN_KEY));
 
   useEffect(() => {
     document.title = "NovaStream · Pannello rivenditore";
   }, []);
 
   const signOut = useCallback((): void => {
-    localStorage.removeItem(TOKEN_KEY);
+    writeStored(TOKEN_KEY, null);
     setToken("");
   }, []);
 
@@ -76,7 +76,7 @@ export default function Reseller() {
     return (
       <LoginScreen
         onAuthenticated={(value) => {
-          localStorage.setItem(TOKEN_KEY, value);
+          writeStored(TOKEN_KEY, value);
           setToken(value);
         }}
       />
@@ -88,7 +88,7 @@ export default function Reseller() {
 // ---- Login with mandatory two-factor ---------------------------------------
 
 function LoginScreen({ onAuthenticated }: { onAuthenticated: (token: string) => void }) {
-  const [username, setUsername] = useState<string>(() => localStorage.getItem(USER_KEY) ?? "");
+  const [username, setUsername] = useState<string>(() => readStored(USER_KEY));
   const [password, setPassword] = useState<string>("");
   const [code, setCode] = useState<string>("");
   const [needsCode, setNeedsCode] = useState<boolean>(false);
@@ -110,7 +110,7 @@ function LoginScreen({ onAuthenticated }: { onAuthenticated: (token: string) => 
         return;
       }
       if (data.token) {
-        localStorage.setItem(USER_KEY, username.trim().toLowerCase());
+        writeStored(USER_KEY, username.trim().toLowerCase());
         onAuthenticated(data.token);
       }
     },

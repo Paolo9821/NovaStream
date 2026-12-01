@@ -94,6 +94,16 @@ function savedSession(): Session | null {
   return null;
 }
 
+/** Saves or clears the tab's session; a blocked storage just means no auto-login after refresh. */
+function storeSession(next: Session | null): void {
+  try {
+    if (next) sessionStorage.setItem(SESSION_KEY, JSON.stringify(next));
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    /* storage blocked */
+  }
+}
+
 export default function Playlists() {
   const { t } = useI18n();
   // Opened from the Android app: no way back to the shop (Google Play policy).
@@ -119,10 +129,10 @@ export default function Playlists() {
       setOpenError("");
       // The key has just been used up: nothing of it stays on the page.
       setKey("");
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(next));
+      storeSession(next);
     },
     onError: (err: unknown) => {
-      sessionStorage.removeItem(SESSION_KEY);
+      storeSession(null);
       setKey("");
       if (err instanceof ApiError && err.retryInSeconds > 0) {
         setOpenError(t("pl.errLocked", { min: String(Math.ceil(err.retryInSeconds / 60)) }));
@@ -159,7 +169,7 @@ export default function Playlists() {
   }, []);
 
   const logout = useCallback((): void => {
-    sessionStorage.removeItem(SESSION_KEY);
+    storeSession(null);
     setSession(null);
     setKey("");
     open.reset();
