@@ -837,7 +837,23 @@ export default {
         const body = await readBody(request);
         const response = await adminRoute(env, request, path, body);
         const name = path.slice("/api/admin/".length);
-        if (!ADMIN_READS.has(name)) {
+        if (name === "reseller-as") {
+          // Logged like the reseller's own action, marked as done by the owner.
+          const action = String(body.action ?? "");
+          if (action !== "me" && action !== "lookup") {
+            const outcome = await outcomeOf(response);
+            const label =
+              action === "license-status" ? (body.status === "revoked" ? "license-revoke" : "license-restore") : action;
+            await audit(
+              env,
+              request,
+              adminActor(env),
+              `reseller-${outcome.ok ? label : `${label}_refused`}`,
+              targetOf(body, outcome.data),
+              { ...body, ...outcome.data },
+            );
+          }
+        } else if (!ADMIN_READS.has(name)) {
           const outcome = await outcomeOf(response);
           if (outcome.ok) {
             // Two-factor requests carry one-time codes: only the fact is kept.
@@ -1199,6 +1215,18 @@ async function adminRoute(env: Env, request: Request, path: string, body: Record
     return result.ok
       ? json({ ...result, passwordChanged: Boolean(password) })
       : json(result, 400);
+  }
+
+  // The owner works inside a reseller's panel exactly as that reseller would:
+  // same rules, same credits, and the reseller sees the result in their panel.
+  if (path === "/api/admin/reseller-as") {
+    const account = await resellerAccount(env, { id: String(body.resellerId ?? "") });
+    if (!account) return fail("reseller not found");
+    const action = String(body.action ?? "");
+    const rest: Record<string, unknown> = { ...body };
+    delete rest.resellerId;
+    delete rest.action;
+    return resellerRoute(env, account, action, rest);
   }
 
   if (path === "/api/admin/reseller-reset-2fa") {

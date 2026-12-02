@@ -451,8 +451,6 @@ function Console({ token, onSignOut }: { token: string; onSignOut: () => void })
               token={token}
               resellers={resellerList}
               loading={resellers.isLoading}
-              licenses={licenses.data}
-              promos={promos.data}
             />
           )}
 

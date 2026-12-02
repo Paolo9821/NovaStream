@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { QRCodeSVG } from "qrcode.react";
@@ -62,6 +62,27 @@ type ResellerRefund = { credits: number; until: number | null };
 type ResellerLicense = LicenseRecord & { refund?: ResellerRefund };
 
 const creditsLabel = (n: number): string => `${n} ${n === 1 ? "credito" : "crediti"}`;
+
+/**
+ * Which reseller the panel works for: '' is the signed-in reseller, an id is
+ * the owner acting inside that reseller's panel from the admin area.
+ */
+const ResellerScope = createContext<string>("");
+
+function useResellerApi() {
+  const resellerId = useContext(ResellerScope);
+  return useMemo(
+    () => ({
+      resellerId,
+      keys: resellerId ? ["reseller-as", "resellers", "licenses", "promos"] : ["reseller-me"],
+      call: (name: string, body: Record<string, unknown> = {}) =>
+        resellerId
+          ? { path: "/api/admin/reseller-as", body: { ...body, action: name, resellerId } }
+          : { path: `/api/reseller/${name}`, body },
+    }),
+    [resellerId],
+  );
+}
 
 type ResellerData = {
   ok: boolean;
@@ -278,7 +299,6 @@ export function ResellerPanel({ token, onSignOut }: { token: string; onSignOut: 
   const me = data.data?.me;
   const licenses = data.data?.licenses ?? [];
   const codes = data.data?.codes ?? [];
-  const uses = data.data?.redemptions ?? [];
   const live = licenses.filter((row) => licenseState(row) === "active").length;
 
   return (
@@ -347,28 +367,81 @@ export function ResellerPanel({ token, onSignOut }: { token: string; onSignOut: 
               </div>
             </div>
 
-            <div className="grid gap-4 lg:grid-cols-2">
-              <ActivateCard token={token} credits={me?.credits ?? 0} />
-              <CodesCard token={token} credits={me?.credits ?? 0} />
-            </div>
-
-            <SubTabs
-              items={[
-                { id: "customers" as const, label: "Clienti", icon: Users, count: licenses.length },
-                { id: "codes" as const, label: "Codici", icon: Gift, count: codes.length },
-                { id: "uses" as const, label: "Utilizzi", icon: History, count: uses.length },
-              ]}
-              value={tab}
-              onChange={(value) => setTab(value as Tab)}
-            />
-
-            {tab === "customers" && <CustomerList token={token} rows={licenses} />}
-            {tab === "codes" && <CodeList codes={codes} />}
-            {tab === "uses" && <UseList token={token} rows={uses} />}
+            <ResellerWorkspace token={token} data={data.data} tab={tab} onTab={setTab} />
           </>
         )}
       </main>
     </div>
+  );
+}
+
+/** Activation, gift codes and the three lists: the same for the reseller and for the owner acting for them. */
+function ResellerWorkspace({
+  token,
+  data,
+  tab,
+  onTab,
+}: {
+  token: string;
+  data: ResellerData | undefined;
+  tab: Tab;
+  onTab: (tab: Tab) => void;
+}) {
+  const credits = data?.me?.credits ?? 0;
+  const licenses = data?.licenses ?? [];
+  const codes = data?.codes ?? [];
+  const uses = data?.redemptions ?? [];
+  return (
+    <>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <ActivateCard token={token} credits={credits} />
+        <CodesCard token={token} credits={credits} />
+      </div>
+
+      <SubTabs
+        items={[
+          { id: "customers" as const, label: "Clienti", icon: Users, count: licenses.length },
+          { id: "codes" as const, label: "Codici", icon: Gift, count: codes.length },
+          { id: "uses" as const, label: "Utilizzi", icon: History, count: uses.length },
+        ]}
+        value={tab}
+        onChange={(value) => onTab(value as Tab)}
+      />
+
+      {tab === "customers" && <CustomerList token={token} rows={licenses} />}
+      {tab === "codes" && <CodeList codes={codes} />}
+      {tab === "uses" && <UseList token={token} rows={uses} />}
+    </>
+  );
+}
+
+/**
+ * The owner's view of one reseller's panel, inside the admin area: every
+ * action runs as that reseller, with their credits and their rules.
+ */
+export function ResellerManager({ token, resellerId }: { token: string; resellerId: string }) {
+  const [tab, setTab] = useState<Tab>("customers");
+  const data = useQuery({
+    queryKey: ["reseller-as", resellerId],
+    queryFn: () => post<ResellerData>("/api/admin/reseller-as", { action: "me", resellerId }, token),
+    refetchInterval: 60_000,
+  });
+  return (
+    <ResellerScope.Provider value={resellerId}>
+      <div className="space-y-4">
+        {data.isLoading ? (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" /> Carico il pannello del rivenditore…
+          </div>
+        ) : data.error && !data.data ? (
+          <p className="text-sm text-destructive">
+            {data.error instanceof Error ? errorText(data.error.message) : "Errore"}
+          </p>
+        ) : (
+          <ResellerWorkspace token={token} data={data.data} tab={tab} onTab={setTab} />
+        )}
+      </div>
+    </ResellerScope.Provider>
   );
 }
 
@@ -463,9 +536,10 @@ function ActivateCard({ token, credits }: { token: string; credits: number }) {
   const [years, setYears] = useState<number>(1);
   const [email, setEmail] = useState<string>("");
   const [note, setNote] = useState<string>("");
+  const api = useResellerApi();
   const activate = useAdminAction<{ ok: boolean; credits?: number; cost?: number }>(
     token,
-    ["reseller-me"],
+    api.keys,
     (data) => `Licenza attivata · ${data.cost ?? years} crediti usati`,
   );
 
@@ -473,8 +547,11 @@ function ActivateCard({ token, credits }: { token: string; credits: number }) {
   const settled = normalizeDeviceId(useSettled(deviceId));
   const lookupFor = isValidDeviceId(settled) ? settled : "";
   const lookup = useQuery({
-    queryKey: ["reseller-lookup", lookupFor],
-    queryFn: () => post<DeviceLookup>("/api/reseller/lookup", { identifier: lookupFor }, token),
+    queryKey: ["reseller-lookup", api.resellerId, lookupFor],
+    queryFn: () => {
+      const request = api.call("lookup", { identifier: lookupFor });
+      return post<DeviceLookup>(request.path, request.body, token);
+    },
     enabled: lookupFor !== "",
     retry: false,
     staleTime: 60_000,
@@ -533,16 +610,13 @@ function ActivateCard({ token, credits }: { token: string; credits: number }) {
           disabled={!idValid || !emailOk || years > credits || activate.isPending}
           onClick={() =>
             activate.mutate(
-              {
-                path: "/api/reseller/activate",
-                body: {
-                  deviceId: known?.deviceId || normalizeDeviceId(deviceId),
-                  mac: known?.mac ? normalizeDeviceId(known.mac) : "",
-                  years,
-                  email: email.trim(),
-                  note,
-                },
-              },
+              api.call("activate", {
+                deviceId: known?.deviceId || normalizeDeviceId(deviceId),
+                mac: known?.mac ? normalizeDeviceId(known.mac) : "",
+                years,
+                email: email.trim(),
+                note,
+              }),
               {
                 onSuccess: () => {
                   setDeviceId("");
@@ -566,9 +640,10 @@ function CodesCard({ token, credits }: { token: string; credits: number }) {
   const [years, setYears] = useState<number>(1);
   const [note, setNote] = useState<string>("");
   const [created, setCreated] = useState<string[]>([]);
+  const api = useResellerApi();
   const create = useAdminAction<{ ok: boolean; codes?: string[]; cost?: number }>(
     token,
-    ["reseller-me"],
+    api.keys,
     (data) => `${data.codes?.length ?? 0} codici creati · ${data.cost ?? 0} crediti usati`,
   );
   const countValue = Math.round(Number(count));
@@ -633,7 +708,7 @@ function CodesCard({ token, credits }: { token: string; credits: number }) {
             disabled={!valid || create.isPending}
             onClick={() =>
               create.mutate(
-                { path: "/api/reseller/code-create", body: { count: countValue, years, note } },
+                api.call("code-create", { count: countValue, years, note }),
                 {
                   onSuccess: (data) => {
                     setCreated(data.codes ?? []);
@@ -654,8 +729,9 @@ function CodesCard({ token, credits }: { token: string; credits: number }) {
 
 function CustomerList({ token, rows }: { token: string; rows: ResellerLicense[] }) {
   const [search, setSearch] = useState<string>("");
-  const action = useAdminAction(token, ["reseller-me"], "Fatto");
-  const cancel = useAdminAction<{ ok: boolean; refunded?: number }>(token, ["reseller-me"], (data) =>
+  const api = useResellerApi();
+  const action = useAdminAction(token, api.keys, "Fatto");
+  const cancel = useAdminAction<{ ok: boolean; refunded?: number }>(token, api.keys, (data) =>
     (data.refunded ?? 0) > 0
       ? `Licenza cancellata · ${creditsLabel(data.refunded ?? 0)} rimborsati`
       : "Licenza cancellata · nessun credito rimborsato",
@@ -723,7 +799,7 @@ function CustomerList({ token, rows }: { token: string; rows: ResellerLicense[] 
                   <NoteField
                     value={row.resellerNote ?? ""}
                     busy={busy}
-                    onSave={(note) => action.mutate({ path: "/api/reseller/note", body: { deviceId: row.deviceId, note } })}
+                    onSave={(note) => action.mutate(api.call("note", { deviceId: row.deviceId, note }))}
                   />
                 </div>
                 {row.status === "active" ? (
@@ -734,7 +810,7 @@ function CustomerList({ token, rows }: { token: string; rows: ResellerLicense[] 
                     disabled={busy}
                     onClick={() => {
                       if (window.confirm(`Revocare la licenza di ${formatMac(row.deviceId)}? Il dispositivo smette di funzionare.`)) {
-                        action.mutate({ path: "/api/reseller/license-status", body: { deviceId: row.deviceId, status: "revoked" } });
+                        action.mutate(api.call("license-status", { deviceId: row.deviceId, status: "revoked" }));
                       }
                     }}
                   />
@@ -744,7 +820,7 @@ function CustomerList({ token, rows }: { token: string; rows: ResellerLicense[] 
                     label="Ripristina"
                     disabled={busy}
                     onClick={() =>
-                      action.mutate({ path: "/api/reseller/license-status", body: { deviceId: row.deviceId, status: "active" } })
+                      action.mutate(api.call("license-status", { deviceId: row.deviceId, status: "active" }))
                     }
                   />
                 )}
@@ -760,7 +836,7 @@ function CustomerList({ token, rows }: { token: string; rows: ResellerLicense[] 
                         ? `Cancellare la licenza di ${device}?\n\nLa licenza viene eliminata e il dispositivo smette di funzionare. Ti vengono rimborsati ${creditsLabel(refund.credits)}.\n\nL'operazione non si può annullare.`
                         : `Cancellare la licenza di ${device}?\n\nSono passati più di 15 giorni dall'attivazione: la licenza viene eliminata e i crediti NON vengono rimborsati.\n\nL'operazione non si può annullare.`;
                       if (window.confirm(message)) {
-                        cancel.mutate({ path: "/api/reseller/license-cancel", body: { deviceId: row.deviceId } });
+                        cancel.mutate(api.call("license-cancel", { deviceId: row.deviceId }));
                       }
                     }}
                   />
@@ -849,7 +925,8 @@ function CodeList({ codes }: { codes: PromoCode[] }) {
 }
 
 function UseList({ token, rows }: { token: string; rows: PromoRedemption[] }) {
-  const action = useAdminAction(token, ["reseller-me"], "");
+  const api = useResellerApi();
+  const action = useAdminAction(token, api.keys, "");
   if (rows.length === 0) return <EmptyState icon={History}>Nessun codice usato finora.</EmptyState>;
   return (
     <div className="panel divide-y divide-border/50 overflow-hidden">
@@ -877,7 +954,7 @@ function UseList({ token, rows }: { token: string; rows: PromoRedemption[] }) {
                   disabled={action.isPending}
                   onClick={() =>
                     action.mutate(
-                      { path: "/api/reseller/redemption-restore", body: { id: row.id } },
+                      api.call("redemption-restore", { id: row.id }),
                       { onSuccess: () => toast.success("Licenza ripristinata") },
                     )
                   }
@@ -891,7 +968,7 @@ function UseList({ token, rows }: { token: string; rows: PromoRedemption[] }) {
                   onClick={() => {
                     if (window.confirm(`Cancellare la licenza attivata con ${row.code}? Il codice torna utilizzabile.`)) {
                       action.mutate(
-                        { path: "/api/reseller/redemption-revoke", body: { id: row.id } },
+                        api.call("redemption-revoke", { id: row.id }),
                         { onSuccess: () => toast.success("Licenza cancellata") },
                       );
                     }

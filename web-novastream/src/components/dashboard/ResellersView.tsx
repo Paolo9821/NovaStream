@@ -3,7 +3,6 @@ import {
   Ban,
   ChevronDown,
   Coins,
-  Gift,
   KeyRound,
   Link2,
   Loader2,
@@ -30,11 +29,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { CopyChip, EmptyState, Pill, RowButton } from "@/components/dashboard/ui";
-import { useAdminAction, type LicensesPayload, type PromoPayload } from "@/hooks/useAdminData";
+import { EmptyState, Pill, RowButton } from "@/components/dashboard/ui";
+import { useAdminAction } from "@/hooks/useAdminData";
 import { formatDate, formatDateTime, formatMac, type ResellerInfo } from "@/lib/api";
-import { codeValueLabel, deviceLabel, licenseState, sortByExpiry } from "@/lib/dashboard";
 import { cn } from "@/lib/utils";
+import { ResellerManager } from "@/pages/Reseller";
 
 const RESELLER_PANEL = "https://novastreamapp.com/reseller";
 
@@ -42,14 +41,10 @@ export function ResellersView({
   token,
   resellers,
   loading,
-  licenses,
-  promos,
 }: {
   token: string;
   resellers: ResellerInfo[];
   loading: boolean;
-  licenses: LicensesPayload | undefined;
-  promos: PromoPayload | undefined;
 }) {
   const [creating, setCreating] = useState<boolean>(false);
   const [editing, setEditing] = useState<ResellerInfo | null>(null);
@@ -208,11 +203,19 @@ export function ResellersView({
                     onClick={() => setOpen(expanded ? "" : reseller.id)}
                     className="ml-auto flex items-center gap-1 text-xs font-medium text-muted-foreground transition hover:text-foreground"
                   >
-                    Dettagli <ChevronDown className={cn("h-3.5 w-3.5 transition", expanded && "rotate-180")} />
+                    {expanded ? "Chiudi pannello" : "Gestisci licenze"} <ChevronDown className={cn("h-3.5 w-3.5 transition", expanded && "rotate-180")} />
                   </button>
                 </div>
 
-                {expanded && <ResellerDetail reseller={reseller} licenses={licenses} promos={promos} />}
+                {expanded && (
+                  <div className="space-y-3 border-t border-border/50 bg-secondary/20 p-4">
+                    <p className="text-xs text-muted-foreground">
+                      Stai lavorando nel pannello di <strong className="text-foreground">{reseller.username}</strong>: le
+                      attivazioni e i codici usano i suoi crediti, e lui vede tutto nel suo pannello.
+                    </p>
+                    <ResellerManager token={token} resellerId={reseller.id} />
+                  </div>
+                )}
               </div>
             );
           })}
@@ -232,85 +235,6 @@ function Stat({ label, value }: { label: string; value: string }) {
     <div className="bg-card px-4 py-3">
       <div className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</div>
       <div className="mt-0.5 text-sm font-semibold">{value}</div>
-    </div>
-  );
-}
-
-/** What one reseller sold, which codes they made and who used them. */
-function ResellerDetail({
-  reseller,
-  licenses,
-  promos,
-}: {
-  reseller: ResellerInfo;
-  licenses: LicensesPayload | undefined;
-  promos: PromoPayload | undefined;
-}) {
-  const rows = sortByExpiry((licenses?.licenses ?? []).filter((row) => row.resellerId === reseller.id));
-  const codes = (promos?.codes ?? []).filter((code) => code.resellerId === reseller.id);
-  const uses = (promos?.redemptions ?? []).filter((use) => use.resellerId === reseller.id);
-
-  return (
-    <div className="grid gap-4 border-t border-border/50 bg-secondary/20 p-4 lg:grid-cols-3">
-      <DetailList title={`Licenze (${rows.length})`} empty="Nessuna licenza.">
-        {rows.slice(0, 100).map((row) => {
-          const state = licenseState(row);
-          return (
-            <div key={row.deviceId} className="py-2 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <CopyChip value={row.deviceId} display={formatMac(row.deviceId)} className="font-semibold" />
-                <Pill tone={state === "active" ? "accent" : state === "revoked" ? "destructive" : "warning"}>
-                  {state === "active" ? (row.expiresAt ? `fino al ${formatDate(row.expiresAt)}` : "a vita") : state === "expired" ? "scaduta" : state === "revoked" ? "revocata" : "sospesa"}
-                </Pill>
-              </div>
-              <div className="mt-0.5 text-muted-foreground">
-                {[row.email, deviceLabel(row.device), row.resellerNote].filter(Boolean).join(" · ") || "—"}
-              </div>
-            </div>
-          );
-        })}
-      </DetailList>
-      <DetailList title={`Codici (${codes.length})`} empty="Nessun codice.">
-        {codes.slice(0, 100).map((code) => (
-          <div key={code.code} className="flex items-center justify-between gap-2 py-2 text-xs">
-            <CopyChip value={code.code} className="font-semibold tracking-wider" />
-            <span className="text-muted-foreground">
-              {codeValueLabel(code)} · {code.usedCount}/{code.maxUses === 0 ? "∞" : code.maxUses}
-            </span>
-          </div>
-        ))}
-      </DetailList>
-      <DetailList title={`Riscatti (${uses.length})`} empty="Nessun codice riscattato.">
-        {uses.slice(0, 100).map((use) => (
-          <div key={use.id} className="py-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className={cn("mono font-semibold", use.status === "revoked" && "line-through opacity-60")}>
-                {use.code}
-              </span>
-              <span className="text-muted-foreground">{formatDateTime(use.createdAt)}</span>
-            </div>
-            <div className="mt-0.5 text-muted-foreground">
-              {formatMac(use.deviceId)}
-              {use.email ? ` · ${use.email}` : ""}
-            </div>
-          </div>
-        ))}
-      </DetailList>
-    </div>
-  );
-}
-
-function DetailList({ title, empty, children }: { title: string; empty: string; children: ReactNode[] }) {
-  return (
-    <div>
-      <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-        <Gift className="h-3 w-3" /> {title}
-      </div>
-      {children.length === 0 ? (
-        <p className="py-2 text-xs text-muted-foreground">{empty}</p>
-      ) : (
-        <div className="max-h-72 divide-y divide-border/50 overflow-y-auto">{children}</div>
-      )}
     </div>
   );
 }
