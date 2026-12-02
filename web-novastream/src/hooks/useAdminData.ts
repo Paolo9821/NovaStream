@@ -121,7 +121,8 @@ const ERROR_TEXT: Record<string, string> = {
   "already lifetime": "Il dispositivo ha già una licenza a vita.",
   "device has licence": "Il dispositivo ha già una licenza di un altro venditore.",
   "device blocked": "Il dispositivo è bloccato.",
-  "blocked by owner": "Bloccata dal titolare: non puoi riattivarla.",
+  "blocked by owner": "Bloccata dal titolare: non puoi modificarla.",
+  "licence not found": "Licenza non trovata.",
   "invalid years": "Scegli da 1 a 5 anni.",
   "license not found": "Licenza non trovata.",
 };

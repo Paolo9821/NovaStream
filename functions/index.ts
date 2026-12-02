@@ -925,6 +925,15 @@ async function resellerRoute(
     );
   }
 
+  if (name === "license-cancel") {
+    return answer(
+      await registryJson(env, "/reseller-license-cancel", {
+        resellerId,
+        deviceId: normalizeDeviceId(String(body.deviceId ?? "")),
+      }),
+    );
+  }
+
   if (name === "redemption-revoke" || name === "redemption-restore") {
     return answer(await registryJson(env, `/${name}`, { id: String(body.id ?? ""), resellerId }));
   }

@@ -196,6 +196,12 @@ const MAX_AUDIT_KEPT = 50_000;
 /** Note written on a licence a reseller switched off, so only such a one can be switched back by them. */
 const RESELLER_REVOKE_NOTE = "Revocata dal rivenditore";
 
+/** A reseller who cancels a licence within this window gets its credits back in full; later, they are lost. */
+const RESELLER_REFUND_WINDOW_MS = 15 * 24 * 60 * 60 * 1000;
+
+/** What cancelling a reseller's licence would give back right now. */
+export type ResellerRefund = { credits: number; until: number | null };
+
 const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
 
 /** What a code is worth on a given plan, as shown on the store before paying. */
@@ -820,6 +826,20 @@ export class Registry extends DurableObject {
         last_login_at INTEGER
       )
     `);
+    // Every credit a reseller spent on a licence, so a cancellation knows what to give back.
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS reseller_charges (
+        id TEXT PRIMARY KEY,
+        reseller_id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        credits INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        refunded_at INTEGER
+      )
+    `);
+    this.ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS idx_reseller_charges_device ON reseller_charges (device_id)",
+    );
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS audit_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -975,6 +995,8 @@ export class Registry extends DurableObject {
         return Response.json(this.resellerNote(body));
       case "/reseller-license-status":
         return Response.json(this.resellerLicenseStatus(body));
+      case "/reseller-license-cancel":
+        return Response.json(this.resellerLicenseCancel(body));
       case "/update":
         return Response.json(
           this.updateDetails(String(body.deviceId ?? ""), String(body.label ?? ""), String(body.email ?? "")),
@@ -2112,6 +2134,11 @@ export class Registry extends DurableObject {
       license.device_id,
     );
     this.ctx.storage.sql.exec(
+      "UPDATE reseller_charges SET device_id = ? WHERE device_id = ?",
+      toPrimary,
+      license.device_id,
+    );
+    this.ctx.storage.sql.exec(
       `INSERT INTO license_transfers (id, from_id, to_id, method, plan, email, ip, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       `x_${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
@@ -3015,10 +3042,14 @@ export class Registry extends DurableObject {
   private resellerData(resellerId: string) {
     const row = this.resellerRow(resellerId);
     if (!row) return { ok: false, error: "reseller not found" };
+    this.backfillResellerCharges();
     const licenses = this.ctx.storage.sql
       .exec<LicenseRow>("SELECT * FROM licenses WHERE reseller_id = ? ORDER BY updated_at DESC LIMIT 2000", resellerId)
       .toArray()
-      .map((license) => toView(license, this.aliasesOf(license.device_id)));
+      .map((license) => ({
+        ...toView(license, this.aliasesOf(license.device_id)),
+        refund: this.resellerRefundOf(resellerId, license.device_id),
+      }));
     const codes = this.ctx.storage.sql
       .exec<PromoRow>("SELECT * FROM promo_codes WHERE reseller_id = ? ORDER BY created_at DESC LIMIT 2000", resellerId)
       .toArray()
@@ -3036,6 +3067,140 @@ export class Registry extends DurableObject {
       licenses,
       codes,
       redemptions,
+    };
+  }
+
+  /** Fills the charges of the last refund window from the log, once, for activations made before it was kept. */
+  private backfillResellerCharges(): void {
+    if (this.setting("reseller_charges_backfilled") === "1") return;
+    this.putSetting("reseller_charges_backfilled", "1");
+    const since = Date.now() - RESELLER_REFUND_WINDOW_MS;
+    const rows = this.ctx.storage.sql
+      .exec<{ id: number; actor_id: string; details: string; created_at: number }>(
+        "SELECT id, actor_id, details, created_at FROM audit_log WHERE action = 'activate' AND actor_type = 'reseller' AND created_at >= ?",
+        since,
+      )
+      .toArray();
+    for (const row of rows) {
+      try {
+        const details = JSON.parse(row.details) as { cost?: unknown; license?: { deviceId?: unknown } };
+        const deviceId = String(details.license?.deviceId ?? "");
+        const credits = Math.round(Number(details.cost ?? 0));
+        if (!deviceId || !(credits > 0)) continue;
+        this.ctx.storage.sql.exec(
+          "INSERT OR IGNORE INTO reseller_charges (id, reseller_id, device_id, credits, created_at) VALUES (?, ?, ?, ?, ?)",
+          `audit_${row.id}`,
+          row.actor_id,
+          this.resolve([deviceId])?.device_id ?? deviceId,
+          credits,
+          row.created_at,
+        );
+      } catch {
+        /* unreadable entry */
+      }
+    }
+  }
+
+  /** Credits one gift code was paid with: one per year of the licence it gives. */
+  private codeCredits(code: string): number {
+    const term = readTermLoose(this.promoRow(code)?.term ?? "");
+    if (term && term.kind === "months") return Math.max(1, Math.round(term.months / 12));
+    return 1;
+  }
+
+  /** What cancelling this licence now would give back to the reseller. */
+  private resellerRefundOf(resellerId: string, deviceId: string, now = Date.now()): ResellerRefund {
+    const since = now - RESELLER_REFUND_WINDOW_MS;
+    const charges = this.ctx.storage.sql
+      .exec<{ credits: number; created_at: number }>(
+        "SELECT credits, created_at FROM reseller_charges WHERE reseller_id = ? AND device_id = ? AND refunded_at IS NULL AND created_at >= ?",
+        resellerId,
+        deviceId,
+        since,
+      )
+      .toArray();
+    const uses = this.ctx.storage.sql
+      .exec<{ code: string; created_at: number }>(
+        "SELECT code, created_at FROM promo_redemptions WHERE reseller_id = ? AND device_id = ? AND status = 'active' AND order_id = '' AND created_at >= ?",
+        resellerId,
+        deviceId,
+        since,
+      )
+      .toArray();
+    let credits = 0;
+    let first: number | null = null;
+    for (const charge of charges) {
+      credits += charge.credits;
+      first = first === null ? charge.created_at : Math.min(first, charge.created_at);
+    }
+    for (const use of uses) {
+      credits += this.codeCredits(use.code);
+      first = first === null ? use.created_at : Math.min(first, use.created_at);
+    }
+    return { credits, until: first === null ? null : first + RESELLER_REFUND_WINDOW_MS };
+  }
+
+  /**
+   * A reseller cancels one of their licences: it is deleted, and the credits
+   * it cost come back in full when it was activated in the last 15 days.
+   */
+  private resellerLicenseCancel(body: Record<string, unknown>): {
+    ok: boolean;
+    error?: string;
+    deviceId?: string;
+    refunded?: number;
+    credits?: number;
+  } {
+    const resellerId = String(body.resellerId ?? "");
+    const reseller = this.resellerRow(resellerId);
+    if (!reseller || reseller.disabled === 1) return { ok: false, error: "reseller not found" };
+    const license = this.find(String(body.deviceId ?? ""));
+    if (!license || license.reseller_id !== resellerId || !resellerId) return { ok: false, error: "licence not found" };
+    if (license.status === "suspended") return { ok: false, error: "blocked by owner" };
+    this.backfillResellerCharges();
+    const now = Date.now();
+    const refund = this.resellerRefundOf(resellerId, license.device_id, now);
+    const since = now - RESELLER_REFUND_WINDOW_MS;
+
+    this.ctx.storage.sql.exec(
+      "UPDATE reseller_charges SET refunded_at = ? WHERE reseller_id = ? AND device_id = ? AND refunded_at IS NULL AND created_at >= ?",
+      now,
+      resellerId,
+      license.device_id,
+      since,
+    );
+    // Older charges are spent for good: mark them so they never count again.
+    this.ctx.storage.sql.exec(
+      "UPDATE reseller_charges SET refunded_at = 0 WHERE reseller_id = ? AND device_id = ? AND refunded_at IS NULL",
+      resellerId,
+      license.device_id,
+    );
+    this.ctx.storage.sql.exec(
+      "UPDATE promo_redemptions SET status = 'revoked', revoked_at = ? WHERE device_id = ? AND reseller_id = ? AND status = 'active'",
+      now,
+      license.device_id,
+      resellerId,
+    );
+    this.ctx.storage.sql.exec("DELETE FROM licenses WHERE device_id = ?", license.device_id);
+    this.ctx.storage.sql.exec(
+      "DELETE FROM device_aliases WHERE device_id = ? OR alias = ?",
+      license.device_id,
+      license.device_id,
+    );
+    if (refund.credits > 0) {
+      this.ctx.storage.sql.exec(
+        "UPDATE resellers SET credits = credits + ?, credits_spent = MAX(0, credits_spent - ?), updated_at = ? WHERE id = ?",
+        refund.credits,
+        refund.credits,
+        now,
+        resellerId,
+      );
+    }
+    return {
+      ok: true,
+      deviceId: license.device_id,
+      refunded: refund.credits,
+      credits: reseller.credits + refund.credits,
     };
   }
 
@@ -3134,6 +3299,14 @@ export class Registry extends DurableObject {
       this.ctx.storage.sql.exec("UPDATE licenses SET reseller_note = ? WHERE device_id = ?", note, deviceId);
     }
     this.spendCredits(resellerId, cost);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO reseller_charges (id, reseller_id, device_id, credits, created_at) VALUES (?, ?, ?, ?, ?)",
+      crypto.randomUUID(),
+      resellerId,
+      deviceId,
+      cost,
+      now,
+    );
     return { ok: true, license: issued.license, credits: row.credits - cost, cost };
   }
 

@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Smartphone,
   StickyNote,
+  Trash2,
   Users,
   XCircle,
   Zap,
@@ -55,10 +56,17 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const cleanCode = (raw: string): string => raw.replace(/\D/g, "").slice(0, 6);
 
+/** Credits a cancellation would give back now, and until when (15 days from the activation). */
+type ResellerRefund = { credits: number; until: number | null };
+
+type ResellerLicense = LicenseRecord & { refund?: ResellerRefund };
+
+const creditsLabel = (n: number): string => `${n} ${n === 1 ? "credito" : "crediti"}`;
+
 type ResellerData = {
   ok: boolean;
   me: { id: string; username: string; credits: number; creditsSpent: number };
-  licenses: LicenseRecord[];
+  licenses: ResellerLicense[];
   codes: PromoCode[];
   redemptions: PromoRedemption[];
 };
@@ -644,9 +652,15 @@ function CodesCard({ token, credits }: { token: string; credits: number }) {
   );
 }
 
-function CustomerList({ token, rows }: { token: string; rows: LicenseRecord[] }) {
+function CustomerList({ token, rows }: { token: string; rows: ResellerLicense[] }) {
   const [search, setSearch] = useState<string>("");
   const action = useAdminAction(token, ["reseller-me"], "Fatto");
+  const cancel = useAdminAction<{ ok: boolean; refunded?: number }>(token, ["reseller-me"], (data) =>
+    (data.refunded ?? 0) > 0
+      ? `Licenza cancellata · ${creditsLabel(data.refunded ?? 0)} rimborsati`
+      : "Licenza cancellata · nessun credito rimborsato",
+  );
+  const busy = action.isPending || cancel.isPending;
   const filtered = useMemo(() => {
     const plain = search.trim().toLowerCase();
     const needle = normalizeDeviceId(search);
@@ -678,6 +692,8 @@ function CustomerList({ token, rows }: { token: string; rows: LicenseRecord[] })
         <div className="panel divide-y divide-border/50 overflow-hidden">
           {filtered.map((row) => {
             const state = licenseState(row);
+            const refund = row.refund ?? { credits: 0, until: null };
+            const refundable = refund.credits > 0 && refund.until !== null && refund.until > Date.now();
             return (
               <div key={row.deviceId} className="flex flex-wrap items-center gap-3 px-4 py-3.5">
                 <div className="min-w-0 flex-1">
@@ -696,10 +712,17 @@ function CustomerList({ token, rows }: { token: string; rows: LicenseRecord[] })
                     {(row.aliases ?? []).length > 0 && (
                       <span className="mono">anche {(row.aliases ?? []).map(formatMac).join(" · ")}</span>
                     )}
+                    {refundable ? (
+                      <span className="text-accent">
+                        rimborsabile ({creditsLabel(refund.credits)}) fino al {formatDateTime(refund.until ?? 0)}
+                      </span>
+                    ) : (
+                      <span>non più rimborsabile</span>
+                    )}
                   </div>
                   <NoteField
                     value={row.resellerNote ?? ""}
-                    busy={action.isPending}
+                    busy={busy}
                     onSave={(note) => action.mutate({ path: "/api/reseller/note", body: { deviceId: row.deviceId, note } })}
                   />
                 </div>
@@ -708,7 +731,7 @@ function CustomerList({ token, rows }: { token: string; rows: LicenseRecord[] })
                     icon={PauseCircle}
                     label="Revoca"
                     danger
-                    disabled={action.isPending}
+                    disabled={busy}
                     onClick={() => {
                       if (window.confirm(`Revocare la licenza di ${formatMac(row.deviceId)}? Il dispositivo smette di funzionare.`)) {
                         action.mutate({ path: "/api/reseller/license-status", body: { deviceId: row.deviceId, status: "revoked" } });
@@ -719,10 +742,27 @@ function CustomerList({ token, rows }: { token: string; rows: LicenseRecord[] })
                   <RowButton
                     icon={PlayCircle}
                     label="Ripristina"
-                    disabled={action.isPending}
+                    disabled={busy}
                     onClick={() =>
                       action.mutate({ path: "/api/reseller/license-status", body: { deviceId: row.deviceId, status: "active" } })
                     }
+                  />
+                )}
+                {row.status !== "suspended" && (
+                  <RowButton
+                    icon={Trash2}
+                    label="Cancella"
+                    danger
+                    disabled={busy}
+                    onClick={() => {
+                      const device = formatMac(row.deviceId);
+                      const message = refundable
+                        ? `Cancellare la licenza di ${device}?\n\nLa licenza viene eliminata e il dispositivo smette di funzionare. Ti vengono rimborsati ${creditsLabel(refund.credits)}.\n\nL'operazione non si può annullare.`
+                        : `Cancellare la licenza di ${device}?\n\nSono passati più di 15 giorni dall'attivazione: la licenza viene eliminata e i crediti NON vengono rimborsati.\n\nL'operazione non si può annullare.`;
+                      if (window.confirm(message)) {
+                        cancel.mutate({ path: "/api/reseller/license-cancel", body: { deviceId: row.deviceId } });
+                      }
+                    }}
                   />
                 )}
               </div>
