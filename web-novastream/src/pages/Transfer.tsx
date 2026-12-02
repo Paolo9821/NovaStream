@@ -56,7 +56,10 @@ function errorKey(message: string): TranslationKey {
     case "new device unknown":
       return "tr.errNewUnknown";
     case "new device has licence":
+    case "new device has longer licence":
       return "tr.errNewHas";
+    case "new device has lifetime licence":
+      return "tr.errNewLifetime";
     case "licence expired":
       return "tr.errExpired";
     case "licence revoked":
