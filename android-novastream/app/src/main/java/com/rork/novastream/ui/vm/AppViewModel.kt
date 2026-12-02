@@ -264,12 +264,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { verifyWithServer() }
     }
 
+    /**
+     * Background re-check used while a lock screen is shown, so a licence sent
+     * from the website (activation or transfer) unlocks the app on its own.
+     * No spinner: the customer did not ask for it.
+     */
+    fun checkLicenseQuietly() {
+        if (syncing) return
+        viewModelScope.launch { verifyWithServer(showProgress = false) }
+    }
+
     /** Single place where the registry is asked, guarded against overlapping calls. */
-    private suspend fun verifyWithServer() {
+    private suspend fun verifyWithServer(showProgress: Boolean = true) {
         if (syncing) return
         syncing = true
         licenseStore.markAttempt()
-        licenseStore.setVerifying(true)
+        if (showProgress) licenseStore.setVerifying(true)
         try {
             val identity = licenseStore.identity
             val check = licenseApi.check(

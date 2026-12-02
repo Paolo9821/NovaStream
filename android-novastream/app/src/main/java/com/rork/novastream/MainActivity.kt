@@ -61,6 +61,8 @@ class MainActivity : ComponentActivity() {
             val license by viewModel.license.collectAsStateWithLifecycle()
             val webPlaylistEvent by viewModel.webPlaylistEvent.collectAsStateWithLifecycle()
             val startupChecking by viewModel.startupChecking.collectAsStateWithLifecycle()
+            val deviceKey by viewModel.deviceKey.collectAsStateWithLifecycle()
+            val deviceKeyExpiresAt by viewModel.deviceKeyExpiresAt.collectAsStateWithLifecycle()
             val darkTheme = when (settings.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
@@ -129,6 +131,26 @@ class MainActivity : ComponentActivity() {
                         status !is LicenseStatus.Trial &&
                         status !is LicenseStatus.Licensed
 
+                    // While a lock screen is up, keep its website key fresh (renewed the
+                    // moment it expires) and quietly ask about the licence now and then,
+                    // so an activation or a transfer made on the site unlocks by itself.
+                    val gateShown = !awaitingVerdict && license.termsAccepted && settings.onboardingDone &&
+                        (status is LicenseStatus.Expired || status is LicenseStatus.Blocked)
+                    LaunchedEffect(gateShown) {
+                        if (!gateShown) return@LaunchedEffect
+                        var lastLicenseCheck = System.currentTimeMillis()
+                        while (true) {
+                            viewModel.syncWebPlaylists()
+                            val untilExpiry = viewModel.deviceKeyExpiresAt.value - System.currentTimeMillis()
+                            val wait = if (untilExpiry > 0L) minOf(untilExpiry + 500L, GATE_POLL_MS) else GATE_POLL_MS
+                            kotlinx.coroutines.delay(wait)
+                            if (System.currentTimeMillis() - lastLicenseCheck >= GATE_LICENSE_CHECK_MS) {
+                                lastLicenseCheck = System.currentTimeMillis()
+                                viewModel.checkLicenseQuietly()
+                            }
+                        }
+                    }
+
                     when {
                         crashReport != null -> CrashScreen(
                             report = crashReport.orEmpty(),
@@ -158,6 +180,8 @@ class MainActivity : ComponentActivity() {
                             wasPaid = status.wasPaid,
                             verifying = license.verifying,
                             language = settings.language,
+                            deviceKey = deviceKey,
+                            deviceKeyExpiresAt = deviceKeyExpiresAt,
                             onRetry = { viewModel.syncLicense(force = true) },
                         )
 
@@ -168,6 +192,8 @@ class MainActivity : ComponentActivity() {
                             verifying = license.verifying,
                             lastVerifiedAtMs = license.lastVerifiedAtMs,
                             language = settings.language,
+                            deviceKey = deviceKey,
+                            deviceKeyExpiresAt = deviceKeyExpiresAt,
                             onRetry = { viewModel.syncLicense(force = true) },
                         )
 
@@ -187,6 +213,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        /** How often a lock screen asks for a fresh key at most. */
+        const val GATE_POLL_MS: Long = 10_000L
+
+        /** How often a lock screen quietly re-checks the licence. */
+        const val GATE_LICENSE_CHECK_MS: Long = 30_000L
+
         /** Fully transparent scrim: the app paints its own background. */
         const val TRANSPARENT_SCRIM = 0x00000000
     }

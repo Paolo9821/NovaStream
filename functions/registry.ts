@@ -1993,10 +1993,21 @@ export class Registry extends DurableObject {
     if (!admin && license.status === "suspended") return { ok: false, error: "licence suspended" };
     if (!admin && expired) return { ok: false, error: "licence expired" };
 
+    // A trial on the new device never blocks (trials are not licences). A live
+    // licence there blocks only when it is worth at least as much as the one
+    // arriving: lifetime, or ending on the same day or later. A shorter one is
+    // replaced, so the device simply keeps the later end date.
     const target = this.resolve(toNames);
+    let replacedLive = false;
     if (target) {
       const targetLive = target.status === "active" && (target.expires_at === null || target.expires_at >= now);
-      if (targetLive) return { ok: false, error: "new device has licence" };
+      if (targetLive) {
+        if (target.expires_at === null) return { ok: false, error: "new device has lifetime licence" };
+        if (license.expires_at !== null && target.expires_at >= license.expires_at) {
+          return { ok: false, error: "new device has longer licence" };
+        }
+        replacedLive = true;
+      }
     }
 
     if (!admin) {
@@ -2062,7 +2073,14 @@ export class Registry extends DurableObject {
     }
 
     const stamp = new Date(now).toISOString().slice(0, 10);
-    const note = [license.note, `Trasferita da ${license.device_id} il ${stamp}`].filter(Boolean).join(" · ").slice(-500);
+    const replaced =
+      replacedLive && target
+        ? `sostituita licenza ${target.plan} in scadenza il ${new Date(target.expires_at ?? now).toISOString().slice(0, 10)}`
+        : "";
+    const note = [license.note, `Trasferita da ${license.device_id} il ${stamp}`, replaced]
+      .filter(Boolean)
+      .join(" · ")
+      .slice(-500);
     this.ctx.storage.sql.exec(
       `INSERT INTO licenses
          (device_id, status, plan, email, label, note, created_at, updated_at, expires_at, last_seen_at,

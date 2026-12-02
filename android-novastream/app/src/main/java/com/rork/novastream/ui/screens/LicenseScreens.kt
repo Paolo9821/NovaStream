@@ -44,7 +44,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,6 +74,7 @@ import com.rork.novastream.ui.theme.LocalNovaAccents
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 /** Medium date in the language currently selected in Settings. */
 internal fun licenseDate(epochMs: Long, language: Language): String =
@@ -92,6 +95,8 @@ fun LicenseLockedScreen(
     wasPaid: Boolean,
     verifying: Boolean,
     language: Language,
+    deviceKey: String,
+    deviceKeyExpiresAt: Long,
     onRetry: () -> Unit,
 ) {
     val strings = LocalStrings.current
@@ -115,6 +120,9 @@ fun LicenseLockedScreen(
         identity = identity,
         footnote = strings.more.licenseGateHint,
         showHubAddress = true,
+        deviceKey = deviceKey,
+        deviceKeyExpiresAt = deviceKeyExpiresAt,
+        showKey = true,
     ) {
         RecheckButton(verifying = verifying, onRetry = onRetry, primary = true)
     }
@@ -132,6 +140,8 @@ fun LicenseBlockedScreen(
     verifying: Boolean,
     lastVerifiedAtMs: Long,
     language: Language,
+    deviceKey: String,
+    deviceKeyExpiresAt: Long,
     onRetry: () -> Unit,
 ) {
     val strings = LocalStrings.current
@@ -179,6 +189,10 @@ fun LicenseBlockedScreen(
             strings.licenseNeverChecked
         },
         showHubAddress = reason == BlockReason.REVOKED,
+        deviceKey = deviceKey,
+        deviceKeyExpiresAt = deviceKeyExpiresAt,
+        // Offline devices cannot get a key: no point in an endless spinner.
+        showKey = reason != BlockReason.UNVERIFIED,
     ) {
         RecheckButton(verifying = verifying, onRetry = onRetry, primary = true)
     }
@@ -195,6 +209,9 @@ private fun GateScaffold(
     footnote: String,
     note: String = "",
     showHubAddress: Boolean = false,
+    deviceKey: String = "",
+    deviceKeyExpiresAt: Long = 0L,
+    showKey: Boolean = false,
     actions: @Composable () -> Unit,
 ) {
     Surface(
@@ -248,6 +265,10 @@ private fun GateScaffold(
 
             Spacer(Modifier.height(26.dp))
             DeviceIdentityCard(identity = identity)
+            if (showKey) {
+                Spacer(Modifier.height(12.dp))
+                GateKeyCard(deviceKey = deviceKey, deviceKeyExpiresAt = deviceKeyExpiresAt)
+            }
 
             Spacer(Modifier.height(24.dp))
             actions()
@@ -268,6 +289,86 @@ private fun GateScaffold(
         }
     }
 }
+
+/**
+ * The six-character website key with its countdown. With it (and the Device ID)
+ * the website can manage this device and send a licence transfer to it. No link
+ * and no payment wording here (Google Play payments policy).
+ */
+@Composable
+private fun GateKeyCard(deviceKey: String, deviceKeyExpiresAt: Long) {
+    val strings = LocalStrings.current
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(deviceKeyExpiresAt) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    val remainingMs = (deviceKeyExpiresAt - now).coerceAtLeast(0L)
+    // A key past its time is dead on the server: hide it until the new one arrives.
+    val keyShown = if (deviceKeyExpiresAt > 0L && remainingMs == 0L) "" else deviceKey
+    val seconds = ((remainingMs + 999L) / 1000L).toInt()
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+    ) {
+        Column(Modifier.padding(18.dp)) {
+            Text(
+                text = strings.webManageKeyLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            if (keyShown.isBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(strings.webManageKeyLoading, style = MaterialTheme.typography.bodyMedium)
+                }
+            } else {
+                Text(
+                    text = keyShown.chunked(3).joinToString(" "),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (deviceKeyExpiresAt > 0L) {
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        progress = { (remainingMs.toFloat() / GATE_KEY_LIFETIME_MS).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = if (seconds <= 30) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = strings.webManageKeyExpires.format("%d:%02d".format(seconds / 60, seconds % 60)),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = strings.more.licenseGateKeyHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private const val GATE_KEY_LIFETIME_MS: Long = 5 * 60 * 1000L
 
 /**
  * Shown at launch while the licence server is being asked about this device, and
