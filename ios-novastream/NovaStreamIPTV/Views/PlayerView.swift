@@ -39,6 +39,18 @@ final class PlayerController {
     /// Set when the iPhone player failed on this stream: it plays through VLC.
     @ObservationIgnored private var forceVLC = false
 
+    // Tracks of the iPhone player, read from the file once it plays.
+    private(set) var nativeAudio: [TrackOption] = []
+    private(set) var nativeSubtitles: [TrackOption] = []
+    private var nativeSelectedAudio: String?
+    private var nativeSelectedSubtitle: String?
+    @ObservationIgnored private var audioGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var subtitleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var audioByID: [String: AVMediaSelectionOption] = [:]
+    @ObservationIgnored private var subtitleByID: [String: AVMediaSelectionOption] = [:]
+    @ObservationIgnored private weak var tracksLoadedFor: AVPlayerItem?
+    @ObservationIgnored private var vlcPreferencesApplied = false
+
     init(request: PlaybackRequest, model: AppModel) {
         self.request = request
         self.model = model
@@ -77,9 +89,150 @@ final class PlayerController {
     var currentIndex: Int? { request.channels.firstIndex { $0.id == request.entryId } }
 
     private func markPlaying() {
+        if engine == .native { loadNativeTracks() }
         guard phase == .loading else { return }
         phase = .playing
         retries = 0
+    }
+
+    // MARK: Audio and subtitles
+
+    var audioOptions: [TrackOption] {
+        guard engine == .vlc else { return nativeAudio }
+        let tracks = vlc.audioTracks.filter { $0.id >= 0 }
+        return tracks.count > 1 ? tracks.map { Self.option($0) } : []
+    }
+
+    var subtitleOptions: [TrackOption] {
+        engine == .vlc ? vlc.subtitleTracks.filter { $0.id >= 0 }.map { Self.option($0) } : nativeSubtitles
+    }
+
+    var selectedAudio: String? {
+        engine == .vlc ? "v\(vlc.currentAudio)" : nativeSelectedAudio
+    }
+
+    /// nil when subtitles are off.
+    var selectedSubtitle: String? {
+        if engine == .vlc { return vlc.currentSubtitle >= 0 ? "v\(vlc.currentSubtitle)" : nil }
+        return nativeSelectedSubtitle
+    }
+
+    /// The iPhone player sees only some of a file's tracks: VLC reads them all.
+    var canUseAdvancedPlayer: Bool { engine == .native && !forceVLC }
+
+    private static func option(_ track: VLCPlayback.Track) -> TrackOption {
+        TrackOption(id: "v\(track.id)", name: track.name, language: TrackPreferences.language(inName: track.name))
+    }
+
+    func selectAudio(_ option: TrackOption) {
+        TrackPreferences.audio = TrackPreferences.key(option)
+        applyAudio(option)
+    }
+
+    func selectSubtitle(_ option: TrackOption?) {
+        TrackPreferences.subtitle = option.map { TrackPreferences.key($0) } ?? TrackPreferences.off
+        applySubtitle(option)
+    }
+
+    private func applyAudio(_ option: TrackOption) {
+        if engine == .vlc {
+            if let id = Int32(option.id.dropFirst()) { vlc.selectAudio(id) }
+        } else if let group = audioGroup, let choice = audioByID[option.id] {
+            player.currentItem?.select(choice, in: group)
+            nativeSelectedAudio = option.id
+        }
+        #if DEBUG
+        print("tracks_audio id=\(option.id) lang=\(option.language ?? "-")")
+        #endif
+    }
+
+    private func applySubtitle(_ option: TrackOption?) {
+        if engine == .vlc {
+            vlc.selectSubtitle(option.flatMap { Int32($0.id.dropFirst()) } ?? -1)
+        } else if let group = subtitleGroup {
+            player.currentItem?.select(option.flatMap { subtitleByID[$0.id] }, in: group)
+            nativeSelectedSubtitle = option?.id
+        }
+        #if DEBUG
+        print("tracks_subtitle id=\(option?.id ?? "off")")
+        #endif
+    }
+
+    func useAdvancedPlayer() {
+        _ = fallbackToVLC()
+    }
+
+    private func resetNativeTracks() {
+        nativeAudio = []
+        nativeSubtitles = []
+        nativeSelectedAudio = nil
+        nativeSelectedSubtitle = nil
+        audioGroup = nil
+        subtitleGroup = nil
+        audioByID = [:]
+        subtitleByID = [:]
+        tracksLoadedFor = nil
+    }
+
+    /// Reads the languages and subtitles the file offers to the iPhone player,
+    /// then puts back the viewer's last choice when this file has it.
+    private func loadNativeTracks() {
+        guard let item = player.currentItem, tracksLoadedFor !== item else { return }
+        tracksLoadedFor = item
+        let asset = item.asset
+        Task {
+            let audible = try? await asset.loadMediaSelectionGroup(for: .audible)
+            let legible = try? await asset.loadMediaSelectionGroup(for: .legible)
+            guard self.player.currentItem === item else { return }
+            let audio = Self.describe(audible?.options ?? [], prefix: "a")
+            let subtitles = Self.describe(legible?.options ?? [], prefix: "s")
+            self.audioGroup = audible
+            self.subtitleGroup = legible
+            self.audioByID = audio.map
+            self.subtitleByID = subtitles.map
+            self.nativeAudio = audio.list.count > 1 ? audio.list : []
+            self.nativeSubtitles = subtitles.list
+            let selection = item.currentMediaSelection
+            if let audible, let current = selection.selectedMediaOption(in: audible) {
+                self.nativeSelectedAudio = audio.map.first { $0.value == current }?.key
+            }
+            if let legible, let current = selection.selectedMediaOption(in: legible) {
+                self.nativeSelectedSubtitle = subtitles.map.first { $0.value == current }?.key
+            }
+            self.applyPreferences()
+            #if DEBUG
+            print("tracks_native audio=\(audio.list.count) subtitles=\(subtitles.list.count)")
+            #endif
+        }
+    }
+
+    private static func describe(_ options: [AVMediaSelectionOption], prefix: String) -> (list: [TrackOption], map: [String: AVMediaSelectionOption]) {
+        var list: [TrackOption] = []
+        var map: [String: AVMediaSelectionOption] = [:]
+        for (index, choice) in options.enumerated() {
+            let id = "\(prefix)\(index)"
+            let tag = choice.extendedLanguageTag ?? choice.locale?.identifier
+            let language = tag.map { String($0.lowercased().prefix(2)) }
+            var name = choice.displayName(with: Lang.current.locale)
+            if name.isEmpty { name = t("Track %d", index + 1) }
+            list.append(TrackOption(id: id, name: name, language: language))
+            map[id] = choice
+        }
+        return (list, map)
+    }
+
+    /// The viewer's last audio language and subtitle choice, when this video has them.
+    private func applyPreferences() {
+        if let key = TrackPreferences.audio, let match = TrackPreferences.match(key, in: audioOptions), match.id != selectedAudio {
+            applyAudio(match)
+        }
+        if let key = TrackPreferences.subtitle {
+            if key == TrackPreferences.off {
+                if selectedSubtitle != nil { applySubtitle(nil) }
+            } else if let match = TrackPreferences.match(key, in: subtitleOptions), match.id != selectedSubtitle {
+                applySubtitle(match)
+            }
+        }
     }
 
     private func tick(_ seconds: Double) {
@@ -118,6 +271,7 @@ final class PlayerController {
         }
         let asset = AVURLAsset(url: target, options: options)
         let item = AVPlayerItem(asset: asset)
+        resetNativeTracks()
         if let seconds = model?.settings.buffer.seconds, seconds > 0 {
             item.preferredForwardBufferDuration = seconds
         }
@@ -181,6 +335,7 @@ final class PlayerController {
             player.replaceCurrentItem(with: nil)
         }
         engine = .vlc
+        vlcPreferencesApplied = false
         // VLC reads MPEG-TS itself, so live channels keep their original address.
         guard let url = URL(string: request.url) else {
             phase = .failed(t("This address is not valid."))
@@ -208,6 +363,14 @@ final class PlayerController {
         switch event {
         case .playing:
             markPlaying()
+            if !vlcPreferencesApplied {
+                vlcPreferencesApplied = true
+                // VLC lists the tracks a moment after the picture starts.
+                Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    self.applyPreferences()
+                }
+            }
         case .progress:
             saveProgress()
         case .ended:
@@ -421,6 +584,7 @@ struct PlayerView: View {
     let request: PlaybackRequest
     @State private var controller: PlayerController?
     @State private var showChannels = false
+    @State private var showTracks = false
 
     var body: some View {
         ZStack {
@@ -502,6 +666,9 @@ struct PlayerView: View {
             }
             .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $showTracks) {
+            TracksSheet(controller: c)
+        }
     }
 
     private func topBar(_ c: PlayerController) -> some View {
@@ -531,6 +698,13 @@ struct PlayerView: View {
                 }
             }
             Spacer(minLength: 0)
+            Button {
+                showTracks = true
+                Haptics.select()
+            } label: {
+                Image(systemName: "captions.bubble")
+            }
+            .accessibilityLabel(t("Audio and subtitles"))
             if c.request.kind == .live, c.request.channels.count > 1 {
                 Button { c.zap(-1) } label: { Image(systemName: "chevron.up") }
                     .accessibilityLabel(t("Previous channel"))

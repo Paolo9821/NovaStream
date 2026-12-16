@@ -290,5 +290,13 @@ nonisolated extension Strings {
         "Loading the TV guide…": "TV rehberi yükleniyor…",
         "The TV guide is not available yet.": "TV rehberi henüz mevcut değil.",
         "Clear all": "Tümünü temizle",
+        "Audio and subtitles": "Ses ve altyazılar",
+        "Only one audio track": "Yalnızca bir ses parçası",
+        "No subtitles in this video.": "Bu videoda altyazı yok.",
+        "More languages and subtitles": "Daha fazla dil ve altyazı",
+        "Reopens the video in the advanced player, which reads every track in the file.": "Videoyu dosyadaki tüm parçaları okuyan gelişmiş oynatıcıda yeniden açar.",
+        "Track %d": "Parça %d",
+        "Your purchase has been restored.": "Satın alımınız geri yüklendi.",
+        "%@ for the first %@, then %@ per year. Renews automatically, cancel anytime.": "İlk %2$@ için %1$@, ardından yılda %3$@. Otomatik yenilenir, istediğiniz zaman iptal edin.",
     ]
 }

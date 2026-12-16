@@ -168,7 +168,7 @@ struct PaywallView: View {
                 Spacer(minLength: 0)
                 if package.packageType == .lifetime {
                     Chip(text: t("One-time"), color: Nova.green)
-                } else if product.introductoryDiscount != nil {
+                } else if let intro = product.introductoryDiscount, intro.price == 0 {
                     Chip(text: t("Free trial"), color: Nova.amber)
                 }
             }
@@ -199,6 +199,9 @@ struct PaywallView: View {
         }
         if let intro = package.storeProduct.introductoryDiscount, intro.price == 0 {
             return t("%@ free, then %@ per year. Renews automatically, cancel anytime.", periodText(intro.subscriptionPeriod), price)
+        }
+        if let intro = package.storeProduct.introductoryDiscount {
+            return t("%@ for the first %@, then %@ per year. Renews automatically, cancel anytime.", intro.localizedPriceString, periodText(intro.subscriptionPeriod), price)
         }
         return t("Renews automatically every year. Cancel anytime in Settings.")
     }

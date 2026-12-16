@@ -50,6 +50,8 @@ final class AppModel {
     }
 
     func play(episode: Episode, of series: MediaEntry, all: [Episode]) {
+        // Parental control: episodes of a locked series never play.
+        guard !isLocked(series.group) else { return }
         let saved = progress[series.id]
         let sameEpisode = saved?.season == episode.season && (saved?.episodeNumber == episode.number || saved?.episodeTitle == episode.title)
         let resume = sameEpisode && saved?.completed == false ? (saved?.position ?? 0) : 0

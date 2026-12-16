@@ -290,5 +290,13 @@ nonisolated extension Strings {
         "Loading the TV guide…": "TV-Programm wird geladen…",
         "The TV guide is not available yet.": "Das TV-Programm ist noch nicht verfügbar.",
         "Clear all": "Alle löschen",
+        "Audio and subtitles": "Audio und Untertitel",
+        "Only one audio track": "Nur eine Tonspur",
+        "No subtitles in this video.": "Dieses Video hat keine Untertitel.",
+        "More languages and subtitles": "Weitere Sprachen und Untertitel",
+        "Reopens the video in the advanced player, which reads every track in the file.": "Öffnet das Video im erweiterten Player, der alle Spuren der Datei liest.",
+        "Track %d": "Spur %d",
+        "Your purchase has been restored.": "Dein Kauf wurde wiederhergestellt.",
+        "%@ for the first %@, then %@ per year. Renews automatically, cancel anytime.": "%@ für die ersten %@, danach %@ pro Jahr. Verlängert sich automatisch, jederzeit kündbar.",
     ]
 }

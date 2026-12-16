@@ -253,28 +253,6 @@ struct VLCControls: View {
                             .foregroundStyle(.white.opacity(0.85))
                     }
                     Spacer()
-                    if playback.audioTracks.count > 1 {
-                        Menu {
-                            Picker(t("Audio"), selection: Binding(get: { playback.currentAudio }, set: { playback.selectAudio($0) })) {
-                                ForEach(playback.audioTracks) { Text($0.name).tag($0.id) }
-                            }
-                        } label: {
-                            Image(systemName: "speaker.wave.2.fill").frame(width: 40, height: 36)
-                        }
-                        .accessibilityLabel(t("Audio"))
-                    }
-                    if !playback.subtitleTracks.isEmpty {
-                        Menu {
-                            Picker(t("Subtitles"), selection: Binding(get: { playback.currentSubtitle }, set: { playback.selectSubtitle($0) })) {
-                                ForEach(playback.subtitleTracks) { track in
-                                    Text(track.id < 0 ? t("Off") : track.name).tag(track.id)
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "captions.bubble.fill").frame(width: 40, height: 36)
-                        }
-                        .accessibilityLabel(t("Subtitles"))
-                    }
                 }
                 .foregroundStyle(.white)
             }

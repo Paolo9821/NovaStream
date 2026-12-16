@@ -290,5 +290,13 @@ nonisolated extension Strings {
         "Loading the TV guide…": "Se încarcă ghidul TV…",
         "The TV guide is not available yet.": "Ghidul TV nu este încă disponibil.",
         "Clear all": "Șterge tot",
+        "Audio and subtitles": "Audio și subtitrări",
+        "Only one audio track": "O singură pistă audio",
+        "No subtitles in this video.": "Acest videoclip nu are subtitrări.",
+        "More languages and subtitles": "Mai multe limbi și subtitrări",
+        "Reopens the video in the advanced player, which reads every track in the file.": "Redeschide videoclipul în playerul avansat, care citește toate pistele fișierului.",
+        "Track %d": "Pista %d",
+        "Your purchase has been restored.": "Achiziția ta a fost restaurată.",
+        "%@ for the first %@, then %@ per year. Renews automatically, cancel anytime.": "%@ pentru primele %@, apoi %@ pe an. Se reînnoiește automat, anulezi oricând.",
     ]
 }

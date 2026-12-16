@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var showLicense = false
     @State private var showTerms = false
     @State private var confirmClear = false
+    @State private var restoreMessage: String?
 
     var body: some View {
         @Bindable var model = model
@@ -69,6 +70,11 @@ struct SettingsView: View {
         .sheet(isPresented: $showPaywall) { PaywallView(blocking: false) }
         .sheet(isPresented: $showLicense) { NavigationStack { ExistingLicenseView() }.presentationDetents([.medium, .large]) }
         .sheet(isPresented: $showTerms) { NavigationStack { TermsView() } }
+        .alert(t("Restore Purchases"), isPresented: Binding(get: { restoreMessage != nil }, set: { if !$0 { restoreMessage = nil } })) {
+            Button(t("OK"), role: .cancel) {}
+        } message: {
+            Text(restoreMessage ?? "")
+        }
         .confirmationDialog(t("Clear watch history?"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button(t("Clear"), role: .destructive) { model.clearHistory() }
         }
@@ -93,8 +99,18 @@ struct SettingsView: View {
                 Button(t("Unlock NovaStream")) { showPaywall = true }.fontWeight(.semibold)
                 Button(t("I already have a licence")) { showLicense = true }
             }
-            Button(t("Restore Purchases")) { Task { await license.restore() } }
-                .disabled(!license.purchasesAvailable || license.purchasing)
+            Button(t("Restore Purchases")) {
+                Task {
+                    await license.restore()
+                    if let error = license.lastError {
+                        license.lastError = nil
+                        restoreMessage = error
+                    } else {
+                        restoreMessage = t("Your purchase has been restored.")
+                    }
+                }
+            }
+            .disabled(!license.purchasesAvailable || license.purchasing)
         } header: { Text(t("Licence")) }
     }
 

@@ -127,6 +127,11 @@ struct CatalogView: View {
         }
         .onAppear {
             if !didInit { group = initialGroup; didInit = true }
+            if model.isLocked(group) { group = GroupFilter.all }
+        }
+        .onChange(of: model.parentalUnlocked) { _, unlocked in
+            // Leaving the app re-locks parental control: close a protected category.
+            if !unlocked, model.isLocked(group) { group = GroupFilter.all }
         }
         .parentalPrompt(isPresented: $askPin, model: model) {
             if let pendingGroup { group = pendingGroup }
